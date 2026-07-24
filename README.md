@@ -38,6 +38,10 @@ Then open in Expo Go or a simulator (`i` / `a`).
 
 The backend returns `refreshToken` in the login/refresh JSON body (in addition to the httpOnly cookie used by the web app). The mobile client stores that token in SecureStore and sends it on refresh.
 
+After access-token expiry (~15m), the app silently calls `POST /auth/refresh` with the stored refresh token. If refresh fails or the refresh token is expired, SecureStore is cleared and the user is sent to login.
+
+**Deploy requirement:** the hosted API must include body `refreshToken` on login/refresh. After deploying that backend change, sign out and sign in once on the device so a refresh token is stored.
+
 ## Scripts
 
 - `npm start` — Expo dev server

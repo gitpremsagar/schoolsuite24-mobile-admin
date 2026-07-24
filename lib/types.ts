@@ -17,6 +17,7 @@ export type PublicUser = {
 
 export type AuthResponse = {
   accessToken: string;
+  /** Required for mobile SecureStore refresh; also set as httpOnly cookie for web. */
   refreshToken?: string;
   user: PublicUser;
   school?: { id: string; name: string };

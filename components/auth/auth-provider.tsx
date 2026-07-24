@@ -13,7 +13,12 @@ import {
   logout as apiLogout,
   refreshSession,
 } from "@/lib/api/auth";
-import { clearTokens, getAccessToken, getRefreshToken } from "@/lib/auth/session";
+import {
+  clearTokens,
+  getAccessToken,
+  getRefreshToken,
+  subscribeSessionExpired,
+} from "@/lib/auth/session";
 import type { PublicUser } from "@/lib/types";
 
 type AuthContextValue = {
@@ -36,20 +41,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    return subscribeSessionExpired(() => {
+      setUser(null);
+    });
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     async function bootstrap() {
       try {
-        const token = await getAccessToken();
-        if (token) {
+        const access = await getAccessToken();
+        const refresh = await getRefreshToken();
+
+        if (access) {
+          // getMe uses apiFetch, which refreshes on 401 when refresh token exists.
           await refreshUser();
-        } else {
-          const refresh = await getRefreshToken();
-          if (refresh) {
-            const refreshed = await refreshSession();
-            if (!cancelled) setUser(refreshed.user);
-          } else if (!cancelled) {
-            setUser(null);
-          }
+        } else if (refresh) {
+          const refreshed = await refreshSession();
+          if (!cancelled) setUser(refreshed.user);
+        } else if (!cancelled) {
+          setUser(null);
         }
       } catch {
         await clearTokens();

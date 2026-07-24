@@ -8,6 +8,12 @@ import {
   Text,
   View,
 } from "react-native";
+import { ClassDayAttendance } from "@/components/attendance/class-day-attendance";
+import {
+  isHolidayKey,
+  MonthCalendar,
+  type CalendarDayStatus,
+} from "@/components/attendance/month-calendar";
 import { Button } from "@/components/ui/button";
 import { ChipSelect } from "@/components/ui/chip-select";
 import { ScreenState } from "@/components/ui/screen-state";
@@ -20,6 +26,7 @@ import { obj, str, type Row } from "@/lib/types";
 
 type Status = "PRESENT" | "ABSENT";
 type Mode = "students" | "staff";
+type StudentView = "calendar" | "classDay";
 
 const ALL = "__all__";
 
@@ -45,16 +52,11 @@ function cycleStatus(current: Status | null): Status | null {
   return null;
 }
 
-function statusLetter(s: Status | null) {
-  if (s === "PRESENT") return "P";
-  if (s === "ABSENT") return "A";
-  return "·";
-}
-
 export default function AttendanceScreen() {
   const qc = useQueryClient();
   const initial = currentYearMonth();
   const [mode, setMode] = useState<Mode>("students");
+  const [studentView, setStudentView] = useState<StudentView>("classDay");
   const [year, setYear] = useState(initial.year);
   const [month, setMonth] = useState(initial.month);
   const [classId, setClassId] = useState(ALL);
@@ -67,6 +69,7 @@ export default function AttendanceScreen() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [selectedStudent, setSelectedStudent] = useState<Row | null>(null);
+  const [selectedStaff, setSelectedStaff] = useState<Row | null>(null);
   const [staffModal, setStaffModal] = useState<{
     staff: Row;
     day: number;
@@ -100,7 +103,7 @@ export default function AttendanceScreen() {
       setDirty(false);
       return res;
     },
-    enabled: mode === "students",
+    enabled: mode === "students" && studentView === "calendar",
   });
 
   const staffAttQuery = useQuery({
@@ -128,10 +131,65 @@ export default function AttendanceScreen() {
   const staffRows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (staffAttQuery.data?.staff ?? []).filter((s) => {
+      // Teachers attendance calendar (teachers + other staff types still listed)
       if (!q) return true;
       return str(s.name).toLowerCase().includes(q);
     });
   }, [staffAttQuery.data, query]);
+
+  const holidayKeys = useMemo(() => {
+    const fromApi =
+      mode === "students"
+        ? (studentAttQuery.data?.holidays ?? [])
+        : (staffAttQuery.data?.holidays ?? []);
+    return new Set(fromApi);
+  }, [
+    mode,
+    studentAttQuery.data?.holidays,
+    staffAttQuery.data?.holidays,
+  ]);
+
+  const selectedStudentSynced = useMemo(() => {
+    if (!selectedStudent || !studentAttQuery.data) return selectedStudent;
+    const next = studentAttQuery.data.students.find(
+      (s) =>
+        str(s.studentProfileId) === str(selectedStudent.studentProfileId),
+    );
+    return next ?? selectedStudent;
+  }, [selectedStudent, studentAttQuery.data]);
+
+  const selectedStudentMarks = useMemo(() => {
+    if (!selectedStudentSynced) return {} as Record<string, CalendarDayStatus>;
+    const id = str(selectedStudentSynced.studentProfileId);
+    return (marks[id] ?? {}) as Record<string, CalendarDayStatus>;
+  }, [selectedStudentSynced, marks]);
+
+  // Keep selected staff row in sync when month data reloads
+  const selectedStaffSynced = useMemo(() => {
+    if (!selectedStaff || !staffAttQuery.data) return selectedStaff;
+    const next = staffAttQuery.data.staff.find(
+      (s) => str(s.staffProfileId) === str(selectedStaff.staffProfileId),
+    );
+    return next ?? selectedStaff;
+  }, [selectedStaff, staffAttQuery.data]);
+
+  const selectedStaffMarks = useMemo(() => {
+    if (!selectedStaffSynced) return {} as Record<string, CalendarDayStatus>;
+    const dayMap =
+      (selectedStaffSynced.days as Record<string, Row | null> | undefined) ??
+      {};
+    const next: Record<string, CalendarDayStatus> = {};
+    for (const [day, cell] of Object.entries(dayMap)) {
+      if (!cell) {
+        next[day] = null;
+        continue;
+      }
+      const status = str(obj(cell).status);
+      next[day] =
+        status === "PRESENT" || status === "ABSENT" ? status : null;
+    }
+    return next;
+  }, [selectedStaffSynced]);
 
   function shiftMonth(delta: number) {
     const d = new Date(year, month - 1 + delta, 1);
@@ -139,7 +197,11 @@ export default function AttendanceScreen() {
     setMonth(d.getMonth() + 1);
   }
 
-  function toggleDay(studentId: string, day: number) {
+  function toggleStudentDay(day: number) {
+    if (!selectedStudentSynced) return;
+    const key = dateKey(year, month, day);
+    if (isHolidayKey(key, holidayKeys)) return;
+    const studentId = str(selectedStudentSynced.studentProfileId);
     setMarks((prev) => {
       const current = prev[studentId]?.[String(day)] ?? null;
       const next = cycleStatus(current);
@@ -176,10 +238,12 @@ export default function AttendanceScreen() {
           classId === ALL ? studentClassById.get(studentId) : classId;
         if (!studentClassId || studentClassId === ALL) continue;
         for (const [day, status] of Object.entries(dayMap)) {
+          const key = dateKey(year, month, Number(day));
+          if (isHolidayKey(key, holidayKeys)) continue;
           if (status === "PRESENT" || status === "ABSENT") {
             records.push({
               studentProfileId: studentId,
-              date: dateKey(year, month, Number(day)),
+              date: key,
               status,
               classId: studentClassId,
             });
@@ -204,17 +268,32 @@ export default function AttendanceScreen() {
 
   async function saveStaffDay(status: "PRESENT" | "ABSENT" | null) {
     if (!staffModal) return;
+    const key = dateKey(year, month, staffModal.day);
+    if (isHolidayKey(key, holidayKeys)) {
+      setError("Cannot mark attendance on a holiday.");
+      return;
+    }
     setSaving(true);
     setError("");
     try {
       await attendanceApi.saveStaffDay({
         staffProfileId: str(staffModal.staff.staffProfileId),
-        date: dateKey(year, month, staffModal.day),
+        date: key,
         status,
       });
       setStaffModal(null);
       setMessage("Staff attendance updated.");
-      await qc.invalidateQueries({ queryKey: ["attendance-staff"] });
+      const refreshed = await qc.fetchQuery({
+        queryKey: ["attendance-staff", year, month],
+        queryFn: () => attendanceApi.staffMonth(year, month),
+      });
+      if (selectedStaff) {
+        const next = refreshed.staff.find(
+          (s) =>
+            str(s.staffProfileId) === str(selectedStaff.staffProfileId),
+        );
+        if (next) setSelectedStaff(next);
+      }
     } catch (err) {
       setError(handleApiError(err, "Failed to update staff attendance"));
     } finally {
@@ -222,26 +301,30 @@ export default function AttendanceScreen() {
     }
   }
 
+  function openStaffDay(day: number) {
+    if (!selectedStaffSynced) return;
+    const key = dateKey(year, month, day);
+    if (isHolidayKey(key, holidayKeys)) return;
+    setStaffModal({ staff: selectedStaffSynced, day });
+  }
+
   const loadError =
-    mode === "students"
+    mode === "students" && studentView === "calendar"
       ? studentAttQuery.error
         ? handleApiError(studentAttQuery.error, "Failed to load attendance")
         : ""
-      : staffAttQuery.error
-        ? handleApiError(staffAttQuery.error, "Failed to load staff attendance")
+      : mode === "staff"
+        ? staffAttQuery.error
+          ? handleApiError(staffAttQuery.error, "Failed to load staff attendance")
+          : ""
         : "";
 
   const loading =
-    mode === "students" ? studentAttQuery.isLoading : staffAttQuery.isLoading;
-  const days =
-    mode === "students"
-      ? (studentAttQuery.data?.days ?? [])
-      : (staffAttQuery.data?.days ?? []);
-
-  const selectedId = selectedStudent
-    ? str(selectedStudent.studentProfileId)
-    : "";
-  const selectedDays = selectedId ? (marks[selectedId] ?? {}) : {};
+    mode === "students" && studentView === "calendar"
+      ? studentAttQuery.isLoading
+      : mode === "staff"
+        ? staffAttQuery.isLoading
+        : false;
 
   return (
     <View style={styles.screen}>
@@ -255,30 +338,66 @@ export default function AttendanceScreen() {
           onChange={(v) => {
             setMode(v as Mode);
             setSelectedStudent(null);
+            setSelectedStaff(null);
             setMessage("");
             setError("");
           }}
         />
-        <View style={styles.monthRow}>
-          <Button title="‹" variant="secondary" onPress={() => shiftMonth(-1)} />
-          <Text style={styles.monthLabel}>{monthLabel(year, month)}</Text>
-          <Button title="›" variant="secondary" onPress={() => shiftMonth(1)} />
-        </View>
         {mode === "students" ? (
+          <ChipSelect
+            options={[
+              { label: "Class day", value: "classDay" },
+              { label: "By student", value: "calendar" },
+            ]}
+            value={studentView}
+            onChange={(v) => {
+              setStudentView(v as StudentView);
+              setSelectedStudent(null);
+              setMessage("");
+              setError("");
+            }}
+          />
+        ) : null}
+
+        {mode === "staff" ||
+        (mode === "students" && studentView === "calendar") ? (
+          <View style={styles.monthRow}>
+            <Button
+              title="‹"
+              variant="secondary"
+              onPress={() => shiftMonth(-1)}
+            />
+            <Text style={styles.monthLabel}>{monthLabel(year, month)}</Text>
+            <Button
+              title="›"
+              variant="secondary"
+              onPress={() => shiftMonth(1)}
+            />
+          </View>
+        ) : null}
+
+        {mode === "students" &&
+        studentView === "calendar" &&
+        !selectedStudent ? (
           <ChipSelect
             options={classOptions}
             value={classId}
             onChange={setClassId}
           />
         ) : null}
-        <TextField
-          placeholder="Search by name"
-          value={query}
-          onChangeText={setQuery}
-        />
+        {((mode === "students" &&
+          studentView === "calendar" &&
+          !selectedStudent) ||
+          (mode === "staff" && !selectedStaff)) && (
+          <TextField
+            placeholder="Search by name"
+            value={query}
+            onChangeText={setQuery}
+          />
+        )}
         {error ? <Text style={styles.error}>{error}</Text> : null}
         {message ? <Text style={styles.message}>{message}</Text> : null}
-        {mode === "students" && dirty ? (
+        {mode === "students" && studentView === "calendar" && dirty ? (
           <Button
             title="Save attendance"
             loading={saving}
@@ -287,9 +406,24 @@ export default function AttendanceScreen() {
         ) : null}
       </View>
 
-      <ScreenState loading={loading} error={loadError} />
+      {mode === "students" && studentView === "classDay" ? (
+        <View style={styles.classDayWrap}>
+          <ClassDayAttendance classes={classesQuery.data?.classes ?? []} />
+        </View>
+      ) : null}
 
-      {!loading && !loadError && mode === "students" && !selectedStudent ? (
+      {mode === "students" && studentView === "calendar" ? (
+        <ScreenState loading={loading} error={loadError} />
+      ) : null}
+      {mode === "staff" ? (
+        <ScreenState loading={loading} error={loadError} />
+      ) : null}
+
+      {!loading &&
+      !loadError &&
+      mode === "students" &&
+      studentView === "calendar" &&
+      !selectedStudent ? (
         <ScrollView contentContainerStyle={styles.list}>
           {students.length === 0 ? (
             <Text style={styles.empty}>No students for this filter.</Text>
@@ -309,78 +443,83 @@ export default function AttendanceScreen() {
                     )}
                   </Text>
                 </View>
-                <Text style={styles.chevron}>Mark ›</Text>
+                <Text style={styles.chevron}>Calendar ›</Text>
               </Pressable>
             ))
           )}
         </ScrollView>
       ) : null}
 
-      {!loading && !loadError && mode === "students" && selectedStudent ? (
+      {!loading &&
+      !loadError &&
+      mode === "students" &&
+      studentView === "calendar" &&
+      selectedStudent ? (
         <ScrollView contentContainerStyle={styles.list}>
           <Button
             title="← Back to list"
             variant="ghost"
             onPress={() => setSelectedStudent(null)}
           />
-          <Text style={styles.name}>{str(selectedStudent.name)}</Text>
-          <Text style={styles.hint}>Tap: blank → P → A → blank</Text>
-          <View style={styles.dayGrid}>
-            {days.map((day) => {
-              const status = selectedDays[String(day)] ?? null;
-              return (
-                <Pressable
-                  key={day}
-                  style={[
-                    styles.dayCell,
-                    status === "PRESENT" && styles.present,
-                    status === "ABSENT" && styles.absent,
-                  ]}
-                  onPress={() => toggleDay(selectedId, day)}
-                >
-                  <Text style={styles.dayNum}>{day}</Text>
-                  <Text style={styles.dayStatus}>{statusLetter(status)}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <Text style={styles.name}>{str(selectedStudentSynced?.name)}</Text>
+          <Text style={styles.hint}>
+            Tap a day to cycle blank → P → A. Sundays and declared holidays are
+            locked. Save when done.
+          </Text>
+          <MonthCalendar
+            year={year}
+            month={month}
+            marks={selectedStudentMarks}
+            holidayKeys={holidayKeys}
+            onPressDay={toggleStudentDay}
+          />
         </ScrollView>
       ) : null}
 
-      {!loading && !loadError && mode === "staff" ? (
+      {!loading && !loadError && mode === "staff" && !selectedStaff ? (
         <ScrollView contentContainerStyle={styles.list}>
-          {staffRows.map((s) => {
-            const dayMap = (s.days as Record<string, Row | null> | undefined) ?? {};
-            return (
-              <View key={str(s.staffProfileId)} style={styles.staffBlock}>
-                <Text style={styles.name}>{str(s.name)}</Text>
-                <View style={styles.dayGrid}>
-                  {days.map((day) => {
-                    const cell = dayMap[String(day)];
-                    const status = cell
-                      ? (str(obj(cell).status) as Status | "")
-                      : "";
-                    return (
-                      <Pressable
-                        key={day}
-                        style={[
-                          styles.dayCell,
-                          status === "PRESENT" && styles.present,
-                          status === "ABSENT" && styles.absent,
-                        ]}
-                        onPress={() => setStaffModal({ staff: s, day })}
-                      >
-                        <Text style={styles.dayNum}>{day}</Text>
-                        <Text style={styles.dayStatus}>
-                          {statusLetter(status || null)}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+          {staffRows.length === 0 ? (
+            <Text style={styles.empty}>No staff found.</Text>
+          ) : (
+            staffRows.map((s) => (
+              <Pressable
+                key={str(s.staffProfileId)}
+                style={styles.row}
+                onPress={() => setSelectedStaff(s)}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.name}>{str(s.name)}</Text>
+                  <Text style={styles.meta}>
+                    {str(s.staffType)}
+                    {str(s.employeeCode) ? ` · ${str(s.employeeCode)}` : ""}
+                  </Text>
                 </View>
-              </View>
-            );
-          })}
+                <Text style={styles.chevron}>Calendar ›</Text>
+              </Pressable>
+            ))
+          )}
+        </ScrollView>
+      ) : null}
+
+      {!loading && !loadError && mode === "staff" && selectedStaff ? (
+        <ScrollView contentContainerStyle={styles.list}>
+          <Button
+            title="← Back to list"
+            variant="ghost"
+            onPress={() => setSelectedStaff(null)}
+          />
+          <Text style={styles.name}>{str(selectedStaffSynced?.name)}</Text>
+          <Text style={styles.hint}>
+            Tap a day to mark attendance. Sundays and declared holidays are
+            locked.
+          </Text>
+          <MonthCalendar
+            year={year}
+            month={month}
+            marks={selectedStaffMarks}
+            holidayKeys={holidayKeys}
+            onPressDay={openStaffDay}
+          />
         </ScrollView>
       ) : null}
 
@@ -388,8 +527,8 @@ export default function AttendanceScreen() {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.name}>
-              {staffModal ? str(staffModal.staff.name) : ""} · Day{" "}
-              {staffModal?.day}
+              {staffModal ? str(staffModal.staff.name) : ""} ·{" "}
+              {staffModal ? dateKey(year, month, staffModal.day) : ""}
             </Text>
             <Button
               title="Mark present"
@@ -437,6 +576,7 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   list: { padding: spacing.lg, gap: spacing.sm, paddingBottom: 40 },
+  classDayWrap: { flex: 1, paddingHorizontal: spacing.lg, paddingBottom: spacing.lg },
   row: {
     flexDirection: "row",
     alignItems: "center",
@@ -450,29 +590,6 @@ const styles = StyleSheet.create({
   meta: { fontSize: 13, color: colors.muted, marginTop: 2 },
   chevron: { color: colors.primary, fontWeight: "600" },
   hint: { fontSize: 13, color: colors.muted },
-  dayGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  dayCell: {
-    width: 44,
-    height: 52,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.card,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  present: { backgroundColor: "#DCFCE7", borderColor: colors.success },
-  absent: { backgroundColor: "#FEE2E2", borderColor: colors.danger },
-  dayNum: { fontSize: 11, color: colors.muted },
-  dayStatus: { fontSize: 14, fontWeight: "700", color: colors.text },
-  staffBlock: {
-    backgroundColor: colors.card,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: spacing.md,
-    gap: spacing.sm,
-  },
   empty: { color: colors.muted, textAlign: "center" },
   error: { color: colors.danger, fontSize: 13 },
   message: { color: colors.success, fontSize: 13 },

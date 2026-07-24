@@ -1,5 +1,6 @@
 import {
   clearTokens,
+  emitSessionExpired,
   getAccessToken,
   getRefreshToken,
   setTokens,
@@ -13,8 +14,16 @@ export class ApiRequestError extends Error {
 
   constructor(status: number, message: string, code?: string) {
     super(message);
+    this.name = "ApiRequestError";
     this.status = status;
     this.code = code;
+  }
+}
+
+export class SessionExpiredError extends ApiRequestError {
+  constructor(message = "Session expired. Please sign in again.") {
+    super(401, message, "SESSION_EXPIRED");
+    this.name = "SessionExpiredError";
   }
 }
 
@@ -26,6 +35,12 @@ type RequestOptions = {
 };
 
 let refreshPromise: Promise<string | null> | null = null;
+
+async function endSession(): Promise<never> {
+  await clearTokens();
+  emitSessionExpired();
+  throw new SessionExpiredError();
+}
 
 async function tryRefresh(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
@@ -41,22 +56,17 @@ async function tryRefresh(): Promise<string | null> {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken }),
       });
-      if (!res.ok) {
-        await clearTokens();
-        return null;
-      }
+      if (!res.ok) return null;
+
       const data = (await res.json()) as {
         accessToken?: string;
         refreshToken?: string;
       };
-      if (!data.accessToken) {
-        await clearTokens();
-        return null;
-      }
+      if (!data.accessToken || !data.refreshToken) return null;
+
       await setTokens(data.accessToken, data.refreshToken);
       return data.accessToken;
     } catch {
-      await clearTokens();
       return null;
     } finally {
       refreshPromise = null;
@@ -92,7 +102,7 @@ export async function apiFetch<T>(
     if (refreshed) {
       return apiFetch<T>(path, { ...options, token: refreshed });
     }
-    await clearTokens();
+    await endSession();
   }
 
   const data = (await res.json().catch(() => ({}))) as T & ApiError;

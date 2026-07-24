@@ -97,6 +97,19 @@ export const schoolApi = {
 };
 
 export const attendanceApi = {
+  classAttendance: (classId: string, date: string) =>
+    apiFetch<{
+      classId: string;
+      date: string;
+      records: Array<Record<string, unknown>>;
+    }>(
+      `/attendance/students?classId=${classId}&date=${encodeURIComponent(date)}`,
+    ),
+  saveStudentAttendance: (body: {
+    classId: string;
+    date: string;
+    records: Array<{ studentProfileId: string; status: "PRESENT" | "ABSENT" }>;
+  }) => apiFetch("/attendance/students", { method: "POST", body }),
   classMonth: (
     classId: string | null | undefined,
     year: number,
@@ -112,6 +125,7 @@ export const attendanceApi = {
       month: number;
       daysInMonth: number;
       days: number[];
+      holidays: string[];
       classId: string | null;
       students: Array<Record<string, unknown>>;
     }>(`/attendance/students/month?${params.toString()}`);
@@ -124,6 +138,7 @@ export const attendanceApi = {
       month: number;
       daysInMonth: number;
       days: number[];
+      holidays: string[];
       staff: Array<Record<string, unknown>>;
     }>(`/attendance/staff/month?year=${year}&month=${month}`),
   saveStaffDay: (body: {
