@@ -121,6 +121,7 @@ export default function FeesScreen() {
   function openEditor(month: MonthCol, student: Row) {
     const monthsMap = obj(student.months);
     const cell = obj(monthsMap[month.key]);
+    if (cell.isApplicable === false) return;
     const status = (str(cell.status) || "UNPAID") as FeeStatus;
     setEditor({ month, cell });
     setEditStatus(status);
@@ -246,6 +247,25 @@ export default function FeesScreen() {
           <View style={styles.monthList}>
             {months.map((m) => {
               const cell = obj(obj(selectedStudent.months)[m.key]);
+              const applicable = cell.isApplicable !== false;
+              if (!applicable) {
+                return (
+                  <View
+                    key={m.key}
+                    style={[
+                      styles.monthRow,
+                      {
+                        backgroundColor: colors.bg,
+                        borderColor: colors.border,
+                        opacity: 0.7,
+                      },
+                    ]}
+                  >
+                    <Text style={styles.monthLabel}>{m.label}</Text>
+                    <Text style={styles.monthStatus}>N/A · Before admission</Text>
+                  </View>
+                );
+              }
               const status = (str(cell.status) || "UNPAID") as FeeStatus;
               const colorsFor = statusColor(status);
               return (
