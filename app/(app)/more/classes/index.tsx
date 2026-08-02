@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { router, type Href } from "expo-router";
 import { useMemo, useState } from "react";
 import {
   Alert,
   Modal,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -195,38 +197,51 @@ export default function ClassesScreen() {
       <ScreenState loading={classesQuery.isLoading} error={loadError} />
 
       {(classesQuery.data?.classes ?? []).map((c) => (
-        <Card key={str(c.id)}>
-          <Text style={styles.title}>
-            {formatClassLabel(str(c.classLevel || c.name), str(c.section))}
-          </Text>
-          <Text style={styles.meta}>
-            Fee:{" "}
-            {c.monthlyFee == null
-              ? "—"
-              : `₹${num(c.monthlyFee).toLocaleString("en-IN")}`}{" "}
-            · Teacher: {teacherNameFromClass(c)}
-          </Text>
-          <View style={styles.actions}>
-            <Button
-              title="Edit fee"
-              variant="secondary"
-              onPress={() => {
-                setEditFeeTarget(c);
-                setEditFee(
-                  c.monthlyFee == null ? "" : String(c.monthlyFee),
-                );
-              }}
-            />
-            <Button
-              title="Assign teacher"
-              variant="secondary"
-              onPress={() => {
-                setAssignTarget(c);
-                setAssignTeacherId("");
-              }}
-            />
-          </View>
-        </Card>
+        <Pressable
+          key={str(c.id)}
+          onPress={() =>
+            router.push(`/(app)/more/classes/${str(c.id)}` as Href)
+          }
+        >
+          <Card>
+            <Text style={styles.title}>
+              {formatClassLabel(str(c.classLevel || c.name), str(c.section))}
+            </Text>
+            <Text style={styles.meta}>
+              Fee:{" "}
+              {c.monthlyFee == null
+                ? "—"
+                : `₹${num(c.monthlyFee).toLocaleString("en-IN")}`}{" "}
+              · Teacher: {teacherNameFromClass(c)}
+            </Text>
+            <View style={styles.actions}>
+              <Button
+                title="Open"
+                onPress={() =>
+                  router.push(`/(app)/more/classes/${str(c.id)}` as Href)
+                }
+              />
+              <Button
+                title="Edit fee"
+                variant="secondary"
+                onPress={() => {
+                  setEditFeeTarget(c);
+                  setEditFee(
+                    c.monthlyFee == null ? "" : String(c.monthlyFee),
+                  );
+                }}
+              />
+              <Button
+                title="Assign teacher"
+                variant="secondary"
+                onPress={() => {
+                  setAssignTarget(c);
+                  setAssignTeacherId("");
+                }}
+              />
+            </View>
+          </Card>
+        </Pressable>
       ))}
 
       <Modal visible={!!editFeeTarget} transparent animationType="slide">

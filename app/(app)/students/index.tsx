@@ -1,13 +1,19 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import * as DocumentPicker from "expo-document-picker";
+import { File } from "expo-file-system";
+import * as FileSystem from "expo-file-system/legacy";
 import { Link, router } from "expo-router";
+import * as Sharing from "expo-sharing";
 import { useMemo, useState } from "react";
 import {
+  Alert,
   FlatList,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from "react-native";
+import * as XLSX from "xlsx";
 import { Button } from "@/components/ui/button";
 import { ChipSelect } from "@/components/ui/chip-select";
 import { ScreenState } from "@/components/ui/screen-state";
@@ -15,6 +21,10 @@ import { TextField } from "@/components/ui/text-field";
 import { handleApiError } from "@/lib/api/errors";
 import { schoolApi } from "@/lib/api/school";
 import { formatClassLabel } from "@/lib/class-levels";
+import {
+  buildStudentImportTemplateWorkbook,
+  parseStudentImportBuffer,
+} from "@/lib/student-import";
 import { colors, spacing } from "@/lib/theme";
 import { arr, obj, str, type Row } from "@/lib/types";
 
@@ -43,9 +53,13 @@ function studentClassId(s: Row): string {
 }
 
 export default function StudentsListScreen() {
+  const qc = useQueryClient();
   const [query, setQuery] = useState("");
   const [yearId, setYearId] = useState(ALL);
   const [classId, setClassId] = useState(ALL);
+  const [importing, setImporting] = useState(false);
+  const [sharingTemplate, setSharingTemplate] = useState(false);
+  const [importMessage, setImportMessage] = useState("");
 
   const yearsQuery = useQuery({
     queryKey: ["academic-years"],
@@ -110,6 +124,86 @@ export default function StudentsListScreen() {
   const loading =
     yearsQuery.isLoading || classesQuery.isLoading || studentsQuery.isLoading;
 
+  async function shareTemplate() {
+    setSharingTemplate(true);
+    setImportMessage("");
+    try {
+      const wb = buildStudentImportTemplateWorkbook();
+      const base64 = XLSX.write(wb, { type: "base64", bookType: "xlsx" });
+      const path = `${FileSystem.cacheDirectory}student-import-template.xlsx`;
+      await FileSystem.writeAsStringAsync(path, base64, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(path, {
+          mimeType:
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          UTI: "com.microsoft.excel.xlsx",
+          dialogTitle: "Student import template",
+        });
+      } else {
+        Alert.alert("Saved", "Template written to app cache.");
+      }
+    } catch (err) {
+      Alert.alert("Error", handleApiError(err, "Failed to share template"));
+    } finally {
+      setSharingTemplate(false);
+    }
+  }
+
+  async function importExcel() {
+    setImporting(true);
+    setImportMessage("");
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: [
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "application/vnd.ms-excel",
+          "text/csv",
+          "*/*",
+        ],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+
+      const asset = picked.assets[0];
+      const file = new File(asset.uri);
+      const buffer = await file.arrayBuffer();
+      const rows = parseStudentImportBuffer(buffer);
+      const total = rows.length;
+      const batchSize = 10;
+      let created = 0;
+      const allFailed: Array<{ row: number; email?: string; error: string }> =
+        [];
+
+      for (let start = 0; start < total; start += batchSize) {
+        const batch = rows.slice(start, start + batchSize);
+        const rowOffset = start + 2;
+        const result = await schoolApi.students.bulkCreate(
+          batch as Array<Record<string, unknown>>,
+          { rowOffset },
+        );
+        created += result.created;
+        allFailed.push(...result.failed);
+      }
+
+      const failHint =
+        allFailed.length > 0
+          ? ` ${allFailed.length} failed (e.g. row ${allFailed[0].row}: ${allFailed[0].error}).`
+          : "";
+      setImportMessage(`Imported ${created} of ${total} students.${failHint}`);
+      await qc.invalidateQueries({ queryKey: ["students"] });
+    } catch (err) {
+      Alert.alert(
+        "Import failed",
+        handleApiError(err, "Failed to import students"),
+      );
+    } finally {
+      setImporting(false);
+    }
+  }
+
   return (
     <View style={styles.screen}>
       <View style={styles.filters}>
@@ -135,6 +229,23 @@ export default function StudentsListScreen() {
           title="Add student"
           onPress={() => router.push("/(app)/students/create")}
         />
+        <View style={styles.importRow}>
+          <Button
+            title="Template"
+            variant="secondary"
+            loading={sharingTemplate}
+            onPress={shareTemplate}
+          />
+          <Button
+            title="Import Excel"
+            variant="secondary"
+            loading={importing}
+            onPress={importExcel}
+          />
+        </View>
+        {importMessage ? (
+          <Text style={styles.importMessage}>{importMessage}</Text>
+        ) : null}
       </View>
 
       <ScreenState
@@ -176,7 +287,13 @@ export default function StudentsListScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   filters: { padding: spacing.lg, gap: spacing.md },
-  list: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xl, gap: spacing.sm },
+  importRow: { flexDirection: "row", gap: spacing.sm },
+  importMessage: { color: colors.success, fontSize: 13 },
+  list: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.xl,
+    gap: spacing.sm,
+  },
   row: {
     flexDirection: "row",
     alignItems: "center",

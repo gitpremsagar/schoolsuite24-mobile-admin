@@ -6,7 +6,9 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
+  View,
 } from "react-native";
 import { Button } from "@/components/ui/button";
 import { ScreenState } from "@/components/ui/screen-state";
@@ -33,6 +35,7 @@ export default function SettingsScreen() {
   const qc = useQueryClient();
   const [form, setForm] = useState<Record<string, string>>({});
   const [establishedYear, setEstablishedYear] = useState("");
+  const [saturdayIsWorkingDay, setSaturdayIsWorkingDay] = useState(true);
   const [adminPassword, setAdminPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -50,6 +53,7 @@ export default function SettingsScreen() {
     for (const f of FIELDS) next[f.key] = str(school[f.key]);
     setForm(next);
     setEstablishedYear(str(school.establishedYear));
+    setSaturdayIsWorkingDay(school.saturdayIsWorkingDay !== false);
     setReady(true);
   }, [query.data, ready]);
 
@@ -64,6 +68,7 @@ export default function SettingsScreen() {
       const body: Record<string, unknown> = {};
       for (const f of FIELDS) body[f.key] = form[f.key] ?? "";
       body.establishedYear = establishedYear ? Number(establishedYear) : null;
+      body.saturdayIsWorkingDay = saturdayIsWorkingDay;
       body.adminPassword = adminPassword;
       await schoolApi.updateMe(body);
       setAdminPassword("");
@@ -109,6 +114,18 @@ export default function SettingsScreen() {
               value={establishedYear}
               onChangeText={setEstablishedYear}
             />
+            <View style={styles.switchRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.switchLabel}>Saturday is a working day</Text>
+                <Text style={styles.switchHint}>
+                  Affects attendance calendars and timetables
+                </Text>
+              </View>
+              <Switch
+                value={saturdayIsWorkingDay}
+                onValueChange={setSaturdayIsWorkingDay}
+              />
+            </View>
             <TextField
               label="Admin password *"
               secureTextEntry
@@ -128,4 +145,16 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.bg },
   content: { padding: spacing.lg, gap: spacing.md, paddingBottom: 40 },
   error: { color: colors.danger, fontSize: 13 },
+  switchRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    backgroundColor: colors.card,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: spacing.lg,
+  },
+  switchLabel: { fontSize: 14, fontWeight: "600", color: colors.text },
+  switchHint: { fontSize: 12, color: colors.muted, marginTop: 2 },
 });

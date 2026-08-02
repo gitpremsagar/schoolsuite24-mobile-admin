@@ -1,4 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import * as Print from "expo-print";
+import * as Sharing from "expo-sharing";
 import { useMemo, useState } from "react";
 import {
   Modal,
@@ -15,6 +17,12 @@ import { TextField } from "@/components/ui/text-field";
 import { handleApiError } from "@/lib/api/errors";
 import { schoolApi } from "@/lib/api/school";
 import { formatClassLabel } from "@/lib/class-levels";
+import {
+  buildFeeNoticeHtml,
+  buildStudentDueNotice,
+  studentsWithDues,
+  type FeeNoticeStudent,
+} from "@/lib/fee-notice";
 import { colors, spacing } from "@/lib/theme";
 import { num, obj, str, type Row } from "@/lib/types";
 
@@ -65,10 +73,20 @@ export default function FeesScreen() {
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [noticeOpen, setNoticeOpen] = useState(false);
+  const [noticeUpToKey, setNoticeUpToKey] = useState("");
+  const [noticeDueDate, setNoticeDueDate] = useState("");
+  const [noticeMode, setNoticeMode] = useState<"single" | "bulk">("bulk");
+  const [generatingNotice, setGeneratingNotice] = useState(false);
+  const [noticeError, setNoticeError] = useState("");
 
   const yearsQuery = useQuery({
     queryKey: ["academic-years"],
     queryFn: () => schoolApi.academicYears.list(),
+  });
+  const schoolQuery = useQuery({
+    queryKey: ["school-me"],
+    queryFn: () => schoolApi.me(),
   });
 
   const currentYearId = useMemo(() => {
@@ -179,6 +197,94 @@ export default function FeesScreen() {
     ? handleApiError(feesQuery.error, "Failed to load fees")
     : "";
 
+  function openNotice(mode: "single" | "bulk") {
+    setNoticeMode(mode);
+    setNoticeError("");
+    const lastMonth = months[months.length - 1];
+    setNoticeUpToKey(lastMonth?.key ?? "");
+    const today = new Date();
+    const due = new Date(today);
+    due.setDate(due.getDate() + 7);
+    const y = due.getFullYear();
+    const m = String(due.getMonth() + 1).padStart(2, "0");
+    const d = String(due.getDate()).padStart(2, "0");
+    setNoticeDueDate(`${y}-${m}-${d}`);
+    setNoticeOpen(true);
+  }
+
+  async function generateNotice() {
+    setNoticeError("");
+    if (!noticeUpToKey) {
+      setNoticeError("Select the month up to which dues should be included.");
+      return;
+    }
+    if (!noticeDueDate) {
+      setNoticeError("Enter a due date (YYYY-MM-DD).");
+      return;
+    }
+
+    const noticeStudents = students as FeeNoticeStudent[];
+    const notices =
+      noticeMode === "single" && selectedStudent
+        ? (() => {
+            const notice = buildStudentDueNotice(
+              selectedStudent as FeeNoticeStudent,
+              months,
+              noticeUpToKey,
+            );
+            return notice ? [notice] : [];
+          })()
+        : studentsWithDues(noticeStudents, months, noticeUpToKey);
+
+    if (notices.length === 0) {
+      setNoticeError(
+        noticeMode === "single"
+          ? "This student has no unpaid or partial fees in the selected period."
+          : "No students in the current list have dues in the selected period.",
+      );
+      return;
+    }
+
+    setGeneratingNotice(true);
+    try {
+      const school = obj(schoolQuery.data?.school);
+      const address = [
+        str(school.addressLine1),
+        str(school.addressLine2),
+        str(school.city),
+        str(school.state),
+        str(school.postalCode),
+      ]
+        .filter(Boolean)
+        .join(", ");
+      const html = buildFeeNoticeHtml({
+        notices,
+        school: {
+          name: str(school.name) || "School",
+          address: address || undefined,
+          phone: str(school.phone) || undefined,
+        },
+        dueDate: noticeDueDate,
+      });
+      const file = await Print.printToFileAsync({ html });
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(file.uri, {
+          mimeType: "application/pdf",
+          UTI: "com.adobe.pdf",
+          dialogTitle: "Fee due notice",
+        });
+      } else {
+        await Print.printAsync({ uri: file.uri });
+      }
+      setNoticeOpen(false);
+      setMessage(`Generated ${notices.length} fee due notice(s).`);
+    } catch (err) {
+      setNoticeError(handleApiError(err, "Failed to generate fee due notice"));
+    } finally {
+      setGeneratingNotice(false);
+    }
+  }
+
   return (
     <View style={styles.screen}>
       <View style={styles.filters}>
@@ -204,6 +310,13 @@ export default function FeesScreen() {
           value={query}
           onChangeText={setQuery}
         />
+        {!selectedStudent ? (
+          <Button
+            title="Fee due notices"
+            variant="secondary"
+            onPress={() => openNotice("bulk")}
+          />
+        ) : null}
         {message ? <Text style={styles.message}>{message}</Text> : null}
         {error ? <Text style={styles.error}>{error}</Text> : null}
       </View>
@@ -244,6 +357,11 @@ export default function FeesScreen() {
             onPress={() => setSelectedStudent(null)}
           />
           <Text style={styles.name}>{str(selectedStudent.name)}</Text>
+          <Button
+            title="Due notice PDF"
+            variant="secondary"
+            onPress={() => openNotice("single")}
+          />
           <View style={styles.monthList}>
             {months.map((m) => {
               const cell = obj(obj(selectedStudent.months)[m.key]);
@@ -320,6 +438,42 @@ export default function FeesScreen() {
               title="Cancel"
               variant="ghost"
               onPress={() => setEditor(null)}
+            />
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={noticeOpen} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.name}>
+              {noticeMode === "single"
+                ? "Student fee due notice"
+                : "Bulk fee due notices"}
+            </Text>
+            <ChipSelect
+              label="Include dues up to"
+              options={months.map((m) => ({ label: m.label, value: m.key }))}
+              value={noticeUpToKey}
+              onChange={setNoticeUpToKey}
+            />
+            <TextField
+              label="Due date (YYYY-MM-DD)"
+              value={noticeDueDate}
+              onChangeText={setNoticeDueDate}
+            />
+            {noticeError ? (
+              <Text style={styles.error}>{noticeError}</Text>
+            ) : null}
+            <Button
+              title="Generate PDF"
+              loading={generatingNotice}
+              onPress={generateNotice}
+            />
+            <Button
+              title="Cancel"
+              variant="ghost"
+              onPress={() => setNoticeOpen(false)}
             />
           </View>
         </View>

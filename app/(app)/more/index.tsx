@@ -1,16 +1,21 @@
-import { Link, router } from "expo-router";
+import { Link, router, type Href } from "expo-router";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useAuth } from "@/components/auth/auth-provider";
 import { Button } from "@/components/ui/button";
 import { colors, spacing } from "@/lib/theme";
 
-const LINKS = [
+const LINKS: Array<{ href: Href; label: string }> = [
   { href: "/(app)/more/academic-years", label: "Academic years" },
   { href: "/(app)/more/classes", label: "Classes" },
+  { href: "/(app)/more/subjects", label: "Subjects" },
+  { href: "/(app)/more/exams" as Href, label: "Exams" },
+  { href: "/(app)/more/event-fees", label: "Event fees" },
+  { href: "/(app)/more/holidays", label: "Holidays" },
   { href: "/(app)/more/staff", label: "Staff" },
+  { href: "/(app)/more/staff-qr" as Href, label: "Staff punch QR" },
   { href: "/(app)/more/billing", label: "Billing" },
   { href: "/(app)/more/settings", label: "Settings" },
-] as const;
+];
 
 export default function MoreScreen() {
   const { user, logout } = useAuth();
@@ -25,7 +30,7 @@ export default function MoreScreen() {
 
       <View style={styles.list}>
         {LINKS.map((item) => (
-          <Link key={item.href} href={item.href} asChild>
+          <Link key={item.label} href={item.href} asChild>
             <Pressable style={styles.row}>
               <Text style={styles.rowLabel}>{item.label}</Text>
               <Text style={styles.chevron}>›</Text>
