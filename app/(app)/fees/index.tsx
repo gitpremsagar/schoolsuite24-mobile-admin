@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { Button } from "@/components/ui/button";
 import { ChipSelect } from "@/components/ui/chip-select";
+import { DateField } from "@/components/ui/date-field";
 import { ScreenState } from "@/components/ui/screen-state";
 import { TextField } from "@/components/ui/text-field";
 import { handleApiError } from "@/lib/api/errors";
@@ -30,6 +31,24 @@ type FeeStatus = "PAID" | "PARTIAL" | "UNPAID" | "WAIVED";
 type MonthCol = { year: number; month: number; key: string; label: string };
 
 const ALL = "__all__";
+
+function todayInput() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function toDateInput(iso: string | null | undefined) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
 
 function statusLetter(status: FeeStatus): string {
   switch (status) {
@@ -57,6 +76,44 @@ function statusColor(status: FeeStatus) {
   }
 }
 
+/** Resolve class monthly fee from cell + student fallback. */
+function resolveFeeAmount(cell: Row, student: Row): number | null {
+  if (cell.feeAmount != null && !Number.isNaN(num(cell.feeAmount))) {
+    return num(cell.feeAmount);
+  }
+  const paid = num(cell.amountPaid);
+  const due = cell.amountDue != null ? num(cell.amountDue) : null;
+  const status = (str(cell.status) || "UNPAID") as FeeStatus;
+  if (due != null) {
+    if (status === "PAID" || status === "WAIVED") {
+      return paid > 0 ? paid : due;
+    }
+    return paid + due;
+  }
+  if (student.monthlyFee != null && !Number.isNaN(num(student.monthlyFee))) {
+    return num(student.monthlyFee);
+  }
+  return null;
+}
+
+function defaultPaidAmount(
+  status: FeeStatus,
+  feeAmount: number | null,
+  amountPaid: number,
+): string {
+  if (status === "PAID") {
+    return feeAmount != null ? String(feeAmount) : amountPaid ? String(amountPaid) : "";
+  }
+  if (status === "PARTIAL") {
+    return amountPaid ? String(amountPaid) : "";
+  }
+  if (status === "UNPAID") {
+    // Opening unpaid → typically mark as paid with full class fee.
+    return feeAmount != null ? String(feeAmount) : "";
+  }
+  return amountPaid ? String(amountPaid) : feeAmount != null ? String(feeAmount) : "";
+}
+
 export default function FeesScreen() {
   const qc = useQueryClient();
   const [yearId, setYearId] = useState(ALL);
@@ -66,9 +123,11 @@ export default function FeesScreen() {
   const [editor, setEditor] = useState<{
     month: MonthCol;
     cell: Row;
+    feeAmount: number | null;
   } | null>(null);
   const [editStatus, setEditStatus] = useState<FeeStatus>("PAID");
   const [editPaid, setEditPaid] = useState("");
+  const [editPaidAt, setEditPaidAt] = useState(todayInput());
   const [editNotes, setEditNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
@@ -140,13 +199,33 @@ export default function FeesScreen() {
     const monthsMap = obj(student.months);
     const cell = obj(monthsMap[month.key]);
     if (cell.isApplicable === false) return;
-    const status = (str(cell.status) || "UNPAID") as FeeStatus;
-    setEditor({ month, cell });
-    setEditStatus(status);
-    setEditPaid(cell.amountPaid != null ? String(cell.amountPaid) : "");
+    const currentStatus = (str(cell.status) || "UNPAID") as FeeStatus;
+    const feeAmount = resolveFeeAmount(cell, student);
+    const amountPaid = num(cell.amountPaid);
+    // Unpaid cells open ready to mark paid with class fee filled in.
+    const nextStatus: FeeStatus =
+      currentStatus === "UNPAID" ? "PAID" : currentStatus;
+    setEditor({ month, cell, feeAmount });
+    setEditStatus(nextStatus);
+    setEditPaid(defaultPaidAmount(nextStatus, feeAmount, amountPaid));
+    setEditPaidAt(toDateInput(str(cell.paidAt)) || todayInput());
     setEditNotes(str(cell.notes));
     setError("");
     setMessage("");
+  }
+
+  function onStatusChange(next: FeeStatus) {
+    setEditStatus(next);
+    const feeAmount = editor?.feeAmount ?? null;
+    if (next === "PAID" && feeAmount != null) {
+      const current = Number(editPaid || 0);
+      if (!editPaid.trim() || current === 0) {
+        setEditPaid(String(feeAmount));
+      }
+    }
+    if (next === "UNPAID") {
+      setEditPaid("0");
+    }
   }
 
   async function savePayment() {
@@ -155,10 +234,20 @@ export default function FeesScreen() {
     setError("");
     try {
       const feeAmount =
-        editor.cell.feeAmount != null
-          ? num(editor.cell.feeAmount)
-          : num(editor.cell.amountDue);
+        editor.feeAmount != null
+          ? editor.feeAmount
+          : editor.cell.feeAmount != null
+            ? num(editor.cell.feeAmount)
+            : num(editor.cell.amountDue);
       const amountPaid = Number(editPaid || 0);
+      if (
+        (editStatus === "PAID" || editStatus === "PARTIAL") &&
+        !editPaidAt.trim()
+      ) {
+        setError("Payment date is required for Paid or Partial.");
+        setSaving(false);
+        return;
+      }
       await schoolApi.fees.upsertPayment({
         studentProfileId: str(
           selectedStudent.studentProfileId || selectedStudent.id,
@@ -173,6 +262,12 @@ export default function FeesScreen() {
             ? 0
             : Math.max(feeAmount - amountPaid, 0),
         amountPaid: editStatus === "UNPAID" ? 0 : amountPaid,
+        paidAt:
+          editStatus === "PAID" ||
+          editStatus === "PARTIAL" ||
+          (editStatus === "WAIVED" && editPaidAt.trim())
+            ? editPaidAt.trim()
+            : null,
         notes: editNotes.trim() || null,
       });
       setMessage("Fee payment updated.");
@@ -410,7 +505,13 @@ export default function FeesScreen() {
       <Modal visible={!!editor} transparent animationType="slide">
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
-            <Text style={styles.name}>{editor?.month.label}</Text>
+            <Text style={styles.name}>{str(selectedStudent?.name)}</Text>
+            <Text style={styles.meta}>{editor?.month.label}</Text>
+            {editor?.feeAmount != null ? (
+              <Text style={styles.meta}>
+                Class fee ₹{editor.feeAmount.toLocaleString("en-IN")}
+              </Text>
+            ) : null}
             <ChipSelect
               label="Status"
               options={[
@@ -420,19 +521,32 @@ export default function FeesScreen() {
                 { label: "Waived", value: "WAIVED" },
               ]}
               value={editStatus}
-              onChange={(v) => setEditStatus(v as FeeStatus)}
+              onChange={(v) => onStatusChange(v as FeeStatus)}
             />
             <TextField
               label="Amount paid (₹)"
               keyboardType="decimal-pad"
               value={editPaid}
               onChangeText={setEditPaid}
+              placeholder={
+                editor?.feeAmount != null ? String(editor.feeAmount) : undefined
+              }
             />
+            {editStatus === "PAID" ||
+            editStatus === "PARTIAL" ||
+            editStatus === "WAIVED" ? (
+              <DateField
+                label="Payment date"
+                value={editPaidAt}
+                onChange={setEditPaidAt}
+              />
+            ) : null}
             <TextField
               label="Notes"
               value={editNotes}
               onChangeText={setEditNotes}
             />
+            {error ? <Text style={styles.error}>{error}</Text> : null}
             <Button title="Save" loading={saving} onPress={savePayment} />
             <Button
               title="Cancel"
@@ -457,10 +571,10 @@ export default function FeesScreen() {
               value={noticeUpToKey}
               onChange={setNoticeUpToKey}
             />
-            <TextField
-              label="Due date (YYYY-MM-DD)"
+            <DateField
+              label="Due date"
               value={noticeDueDate}
-              onChangeText={setNoticeDueDate}
+              onChange={setNoticeDueDate}
             />
             {noticeError ? (
               <Text style={styles.error}>{noticeError}</Text>

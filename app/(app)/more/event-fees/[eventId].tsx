@@ -11,6 +11,7 @@ import {
 } from "react-native";
 import { Button } from "@/components/ui/button";
 import { ChipSelect } from "@/components/ui/chip-select";
+import { DateField } from "@/components/ui/date-field";
 import { ScreenState } from "@/components/ui/screen-state";
 import { TextField } from "@/components/ui/text-field";
 import { handleApiError } from "@/lib/api/errors";
@@ -21,6 +22,14 @@ import { num, obj, str, type Row } from "@/lib/types";
 type FeeStatus = "PAID" | "PARTIAL" | "UNPAID" | "WAIVED";
 
 const ALL = "__all__";
+
+function todayInput() {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
 
 function statusColor(status: FeeStatus) {
   switch (status) {
@@ -54,6 +63,7 @@ export default function EventFeeRegisterScreen() {
   const [editor, setEditor] = useState<Row | null>(null);
   const [editStatus, setEditStatus] = useState<FeeStatus>("PAID");
   const [editPaid, setEditPaid] = useState("");
+  const [editPaidAt, setEditPaidAt] = useState(todayInput());
   const [editNotes, setEditNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -105,11 +115,22 @@ export default function EventFeeRegisterScreen() {
   }, [registerQuery.data]);
 
   function openEditor(student: (typeof students)[0]) {
+    const currentStatus = student.payment.status;
+    const classFee =
+      student.payment.feeAmount > 0 ? student.payment.feeAmount : feeAmount;
+    const amountPaid = student.payment.amountPaid;
+    const nextStatus: FeeStatus =
+      currentStatus === "UNPAID" ? "PAID" : currentStatus;
     setEditor(student as unknown as Row);
-    setEditStatus(student.payment.status);
-    setEditPaid(
-      student.payment.amountPaid ? String(student.payment.amountPaid) : "",
-    );
+    setEditStatus(nextStatus);
+    if (nextStatus === "PAID") {
+      setEditPaid(classFee ? String(classFee) : amountPaid ? String(amountPaid) : "");
+    } else if (nextStatus === "PARTIAL") {
+      setEditPaid(amountPaid ? String(amountPaid) : "");
+    } else {
+      setEditPaid(amountPaid ? String(amountPaid) : classFee ? String(classFee) : "");
+    }
+    setEditPaidAt(todayInput());
     setEditNotes(student.payment.notes ?? "");
     setError("");
     setMessage("");
@@ -120,11 +141,25 @@ export default function EventFeeRegisterScreen() {
     setSaving(true);
     setError("");
     try {
+      if (
+        (editStatus === "PAID" || editStatus === "PARTIAL") &&
+        !editPaidAt.trim()
+      ) {
+        setError("Payment date is required for Paid or Partial.");
+        setSaving(false);
+        return;
+      }
       const amountPaid = Number(editPaid || 0);
       await schoolApi.eventFees.upsertPayment(eventId, {
         studentProfileId: str(editor.studentProfileId),
         status: editStatus,
         amountPaid: editStatus === "UNPAID" ? 0 : amountPaid,
+        paidAt:
+          editStatus === "PAID" ||
+          editStatus === "PARTIAL" ||
+          (editStatus === "WAIVED" && editPaidAt.trim())
+            ? editPaidAt.trim()
+            : null,
         notes: editNotes.trim() || null,
       });
       setMessage("Payment updated.");
@@ -206,6 +241,11 @@ export default function EventFeeRegisterScreen() {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.name}>{str(editor?.name)}</Text>
+            {feeAmount ? (
+              <Text style={styles.meta}>
+                Event fee ₹{feeAmount.toLocaleString("en-IN")}
+              </Text>
+            ) : null}
             <ChipSelect
               label="Status"
               options={[
@@ -215,7 +255,17 @@ export default function EventFeeRegisterScreen() {
                 { label: "Waived", value: "WAIVED" },
               ]}
               value={editStatus}
-              onChange={(v) => setEditStatus(v as FeeStatus)}
+              onChange={(v) => {
+                const next = v as FeeStatus;
+                setEditStatus(next);
+                if (next === "PAID" && feeAmount) {
+                  const current = Number(editPaid || 0);
+                  if (!editPaid.trim() || current === 0) {
+                    setEditPaid(String(feeAmount));
+                  }
+                }
+                if (next === "UNPAID") setEditPaid("0");
+              }}
             />
             {editStatus === "PAID" || editStatus === "PARTIAL" ? (
               <TextField
@@ -223,6 +273,16 @@ export default function EventFeeRegisterScreen() {
                 keyboardType="decimal-pad"
                 value={editPaid}
                 onChangeText={setEditPaid}
+                placeholder={feeAmount ? String(feeAmount) : undefined}
+              />
+            ) : null}
+            {editStatus === "PAID" ||
+            editStatus === "PARTIAL" ||
+            editStatus === "WAIVED" ? (
+              <DateField
+                label="Payment date"
+                value={editPaidAt}
+                onChange={setEditPaidAt}
               />
             ) : null}
             <TextField
