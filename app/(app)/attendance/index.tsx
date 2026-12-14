@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { router, type Href } from "expo-router";
 import { useMemo, useState } from "react";
 import {
   Modal,
@@ -244,6 +245,15 @@ export default function AttendanceScreen() {
               setMessage("");
               setError("");
             }}
+          />
+        ) : null}
+
+        {mode === "staff" ? (
+          <Button
+            title="Scan staff ID card"
+            onPress={() =>
+              router.push("/(app)/attendance/id-card-scan" as Href)
+            }
           />
         ) : null}
 

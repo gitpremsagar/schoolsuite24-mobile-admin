@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "SchoolSuite Admin",
+    "name": "School Suite 24",
     "slug": "mobile-admin",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -14,6 +14,9 @@
     },
     "android": {
       "package": "com.schoolsuite.admin",
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#1D4ED8",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -35,14 +38,21 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#ffffff",
+          "backgroundColor": "#FFFFFF",
           "dark": {
-            "backgroundColor": "#000000"
+            "backgroundColor": "#0F172A"
           }
         }
       ],
       "expo-secure-store",
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SchoolSuite Admin to use the camera to scan staff ID cards for attendance.",
+          "recordAudioAndroid": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

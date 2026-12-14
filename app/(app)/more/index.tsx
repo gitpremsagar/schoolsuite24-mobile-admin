@@ -13,6 +13,7 @@ const LINKS: Array<{ href: Href; label: string }> = [
   { href: "/(app)/more/holidays", label: "Holidays" },
   { href: "/(app)/more/staff", label: "Staff" },
   { href: "/(app)/more/staff-qr" as Href, label: "Staff punch QR" },
+  { href: "/(app)/attendance/id-card-scan" as Href, label: "Scan staff ID card" },
   { href: "/(app)/more/billing", label: "Billing" },
   { href: "/(app)/more/settings", label: "Settings" },
 ];

@@ -351,4 +351,13 @@ export const attendanceApi = {
       "/attendance/staff/qr/rotate",
       { method: "POST" },
     ),
+  idCardPunch: (token: string) =>
+    apiFetch<{
+      action: "PUNCH_IN" | "PUNCH_OUT";
+      attendance: Record<string, unknown>;
+      staff: Record<string, unknown>;
+    }>("/attendance/staff/id-card-punch", {
+      method: "POST",
+      body: { token },
+    }),
 };

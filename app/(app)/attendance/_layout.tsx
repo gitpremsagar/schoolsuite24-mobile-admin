@@ -11,6 +11,7 @@ export default function AttendanceLayout() {
       }}
     >
       <Stack.Screen name="index" options={{ title: "Attendance" }} />
+      <Stack.Screen name="id-card-scan" options={{ title: "Scan ID card" }} />
     </Stack>
   );
 }
