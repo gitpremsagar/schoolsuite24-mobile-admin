@@ -11,7 +11,6 @@ import { colors, spacing } from "@/lib/theme";
 import { obj, str } from "@/lib/types";
 
 const PREFIX = "schoolsuite-staff-id:";
-const REPEAT_MS = 4000;
 
 function readIdCardToken(scanned: string): string | null {
   const value = scanned.trim();
@@ -48,20 +47,23 @@ type ScanResult = {
 export default function IdCardScanScreen() {
   const qc = useQueryClient();
   const [permission, requestPermission] = useCameraPermissions();
+  const [scanning, setScanning] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [error, setError] = useState("");
   const busyRef = useRef(false);
-  const lastScanRef = useRef<{ token: string; at: number } | null>(null);
+
+  const scanAgain = useCallback(() => {
+    setResult(null);
+    setError("");
+    setScanning(true);
+  }, []);
 
   const submit = useCallback(
     async (token: string) => {
       if (busyRef.current) return;
-      const last = lastScanRef.current;
-      if (last && last.token === token && Date.now() - last.at < REPEAT_MS) {
-        return;
-      }
       busyRef.current = true;
+      setScanning(false);
       setSubmitting(true);
       setError("");
       try {
@@ -76,7 +78,6 @@ export default function IdCardScanScreen() {
           punchInAt: str(attendance.punchInAt) || null,
           punchOutAt: str(attendance.punchOutAt) || null,
         });
-        lastScanRef.current = { token, at: Date.now() };
         await Haptics.notificationAsync(
           Haptics.NotificationFeedbackType.Success,
         );
@@ -103,16 +104,17 @@ export default function IdCardScanScreen() {
         subtitle="Point the camera at a staff ID-card QR. First scan of the day punches in, the next scan punches out."
       />
 
-      {permission?.granted ? (
+      {scanning && permission?.granted ? (
         <View style={styles.cameraFrame}>
           <CameraView
             style={StyleSheet.absoluteFill}
             facing="back"
             barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
             onBarcodeScanned={({ data }) => {
-              if (busyRef.current) return;
+              if (busyRef.current || !scanning) return;
               const token = readIdCardToken(data);
               if (!token) {
+                setScanning(false);
                 setResult(null);
                 setError(
                   data.includes("qr-punch") || data.includes("mobileteacher://")
@@ -125,7 +127,9 @@ export default function IdCardScanScreen() {
             }}
           />
         </View>
-      ) : (
+      ) : null}
+
+      {scanning && !permission?.granted ? (
         <Card
           title="Camera access needed"
           subtitle={
@@ -140,7 +144,7 @@ export default function IdCardScanScreen() {
             onPress={() => void requestPermission()}
           />
         </Card>
-      )}
+      ) : null}
 
       {submitting ? (
         <Card title="Recording punch…" subtitle="Please wait a moment." />
@@ -154,17 +158,13 @@ export default function IdCardScanScreen() {
           <Text style={styles.meta}>
             In {formatTime(result.punchInAt)} · Out {formatTime(result.punchOutAt)}
           </Text>
-          <Text style={styles.hint}>Ready for the next card.</Text>
+          <Button title="Scan again" onPress={scanAgain} />
         </Card>
       ) : null}
 
       {error ? (
         <Card title="Scan failed" subtitle={error}>
-          <Button
-            title="Scan again"
-            variant="secondary"
-            onPress={() => setError("")}
-          />
+          <Button title="Scan again" variant="secondary" onPress={scanAgain} />
         </Card>
       ) : null}
     </ScrollView>
@@ -187,5 +187,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.card,
   },
   meta: { fontSize: 14, color: colors.text, fontWeight: "600" },
-  hint: { fontSize: 13, color: colors.muted },
 });
